@@ -1,5 +1,5 @@
 import { runBenchmark } from "./benchmark.js";
-import { autoContext, ensureFreshIndex, installAutoMode, watchProject } from "./automation.js";
+import { attachProject, autoContext, ensureFreshIndex, installAutoMode, watchProject } from "./automation.js";
 import { indexProject, initProject, loadConfig } from "./indexer.js";
 import { createMemoryRecord, upsertMemory } from "./memory.js";
 import { inspectSymbol, prepareContext, searchContext } from "./retriever.js";
@@ -90,3 +90,4 @@ export const tools = {
 };
 
 export { installAutoMode, watchProject, ensureFreshIndex };
+export { attachProject };

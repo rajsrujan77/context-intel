@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { autoPrepare, index, init, installAutoMode, memorySave, status } from "../src/core/engine.js";
+import { attachProject, autoPrepare, index, init, installAutoMode, memorySave, status } from "../src/core/engine.js";
 import { inspectSymbol, prepareContext } from "../src/core/retriever.js";
 import { loadConfig } from "../src/core/indexer.js";
 import { loadState } from "../src/core/storage.js";
@@ -161,6 +161,25 @@ test("autoPrepare infers changed files from git and returns a grounded pack", ()
 
   assert.ok(pack.excerpts.length > 0);
   assert.ok(pack.stats.rankedFiles.some((item) => item.filePath === "src/math.js"));
+  assert.ok(pack.refinement);
+  assert.ok(pack.refinement.attempted >= 1);
+});
+
+test("autoPrepare records refinement attempts when the first pass is weak", () => {
+  const root = copyFixture("demo-repo");
+  init(root, "demo");
+  index(root);
+
+  const pack = autoPrepare(root, {
+    task: "relationship pipeline mapping connect transform",
+    objective: "find relevant implementation even if the first pass is weak",
+    budgetTokens: 500
+  });
+
+  assert.ok(pack.refinement);
+  assert.ok(pack.refinement.attempted >= 1);
+  assert.ok(Array.isArray(pack.refinement.attempts));
+  assert.ok(pack.refinement.selected);
 });
 
 test("installAutoMode writes managed Codex and Claude instructions", () => {
@@ -173,6 +192,31 @@ test("installAutoMode writes managed Codex and Claude instructions", () => {
   const claude = fs.readFileSync(path.join(root, "CLAUDE.md"), "utf8");
   assert.match(agents, /auto_context/);
   assert.match(claude, /context-intel/);
+});
+
+test("attachProject performs init, MCP registration, install, and indexing in one call", () => {
+  const root = copyFixture("demo-repo");
+  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-home-"));
+  const result = attachProject(root, {
+    agent: "codex",
+    serverName: "context-intel-attach-test",
+    env: { ...process.env, HOME: tempHome },
+    serverPath: path.resolve("src/mcp/index.js"),
+    configOverrides: {
+      storageBase: path.join(tempHome, ".stores")
+    }
+  });
+
+  assert.equal(result.serverName, "context-intel-attach-test");
+  assert.ok(result.installed.includes("AGENTS.md"));
+  assert.ok(result.indexed.files > 0);
+
+  const list = spawnSync("codex", ["mcp", "list"], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: tempHome }
+  });
+  assert.equal(list.status, 0);
+  assert.match(list.stdout + list.stderr, /context-intel-attach-test/);
 });
 
 test("MCP tool definitions expose the expected surface", () => {

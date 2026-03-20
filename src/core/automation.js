@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { indexProject, loadConfig } from "./indexer.js";
+import { initProject, indexProject, loadConfig } from "./indexer.js";
 import { prepareContext } from "./retriever.js";
 import { loadState } from "./storage.js";
 import { ensureDir, normalizePath } from "./utils.js";
@@ -76,21 +76,117 @@ function defaultTask(request) {
   return "Prepare grounded context for the current coding task";
 }
 
-export function autoContext(root, request = {}) {
-  const changedFiles = request.changedFiles?.length ? request.changedFiles : detectChangedFiles(root);
-  const filters = {
+function scorePack(pack) {
+  const confidenceScore = pack.confidence?.level === "high" ? 3 : pack.confidence?.level === "medium" ? 2 : 1;
+  const evidenceScore = (pack.evidence?.definitions?.length || 0) + (pack.evidence?.callSites?.length || 0);
+  const excerptScore = pack.excerpts?.length || 0;
+  const riskPenalty = pack.risks?.length ? 3 : 0;
+  return confidenceScore * 20 + evidenceScore * 2 + excerptScore - riskPenalty;
+}
+
+function shouldRetry(pack) {
+  if (!pack.excerpts?.length) {
+    return true;
+  }
+  if (pack.confidence?.level === "low") {
+    return true;
+  }
+  if ((pack.evidence?.definitions?.length || 0) + (pack.evidence?.callSites?.length || 0) === 0) {
+    return true;
+  }
+  return false;
+}
+
+function buildRetryPlans(request, changedFiles) {
+  const baseFilters = {
     type: "code-first",
     mode: "code-first",
     ...(request.filters || {})
   };
-  const effectiveRequest = {
+  const baseBudget = request.budgetTokens || request.budget || undefined;
+
+  return [
+    {
+      label: "primary",
+      request: {
+        ...request,
+        changedFiles,
+        filters: baseFilters,
+        budgetTokens: baseBudget
+      }
+    },
+    {
+      label: "broadened_files",
+      request: {
+        ...request,
+        changedFiles: [],
+        filters: {
+          ...baseFilters,
+          changedOnly: false
+        },
+        budgetTokens: baseBudget ? Math.max(baseBudget, Math.round(baseBudget * 1.25)) : undefined
+      }
+    },
+    {
+      label: "broadened_scope",
+      request: {
+        ...request,
+        changedFiles: [],
+        filters: {
+          ...baseFilters,
+          fileKinds: undefined,
+          excludeKinds: []
+        },
+        budgetTokens: baseBudget ? Math.max(baseBudget, Math.round(baseBudget * 1.5)) : undefined
+      }
+    }
+  ];
+}
+
+export function autoContext(root, request = {}) {
+  const changedFiles = request.changedFiles?.length ? request.changedFiles : detectChangedFiles(root);
+  const task = defaultTask(request);
+  const plans = buildRetryPlans({
     ...request,
-    task: defaultTask(request),
-    changedFiles,
-    filters,
-    budgetTokens: request.budgetTokens || request.budget || undefined
+    task
+  }, changedFiles);
+
+  let bestPack = null;
+  const attempts = [];
+
+  for (const plan of plans) {
+    const pack = prepareContext(root, plan.request);
+    const score = scorePack(pack);
+    attempts.push({
+      label: plan.label,
+      score,
+      confidence: pack.confidence?.level || "low",
+      excerpts: pack.excerpts?.length || 0,
+      evidence: {
+        definitions: pack.evidence?.definitions?.length || 0,
+        callSites: pack.evidence?.callSites?.length || 0
+      }
+    });
+    if (!bestPack || score > scorePack(bestPack)) {
+      bestPack = pack;
+    }
+    if (!shouldRetry(pack)) {
+      break;
+    }
+  }
+
+  bestPack.refinement = {
+    attempted: attempts.length,
+    selected: attempts.reduce((best, current) => (current.score > best.score ? current : best), attempts[0]),
+    attempts
   };
-  return prepareContext(root, effectiveRequest);
+  if (attempts.length > 1) {
+    bestPack.nextChecks = [
+      `Context Intel auto-broadened retrieval after a weak first pass and selected the strongest grounded pack from ${attempts.length} attempt(s).`,
+      ...bestPack.nextChecks
+    ];
+  }
+  return bestPack;
 }
 
 function upsertManagedSection(current, block) {
@@ -115,6 +211,7 @@ Rules:
 - Before reading multiple files or planning a code change, call \`auto_context\`.
 - If the task names a symbol, bug, test, flow, or file, prefer \`auto_context\` before shell reads.
 - If \`confidence.level\` is \`high\`, use the returned evidence, pathSummary, and references as the primary working set.
+- If the first \`auto_context\` result is weak, use its refinement metadata and the strongest returned pack before broad shell exploration.
 - If exact body verification is still needed, restrict shell reads to the returned files and line ranges.
 - After substantial file edits or when the repo changes, call \`auto_context\` again.
 - Do not skip the MCP call unless the task is trivial and does not require repository context.`;
@@ -144,6 +241,96 @@ export function installAutoMode(root, options = {}) {
     root,
     installed: files,
     serverName
+  };
+}
+
+function buildMcpEnv(root, options = {}) {
+  const env = { ...(options.env || process.env) };
+  env.CONTEXT_INTEL_ROOT = root;
+  if (options.storageBase) {
+    env.CONTEXT_INTEL_STORAGE_BASE = options.storageBase;
+  }
+  return env;
+}
+
+function parseMcpList(output, serverName) {
+  return String(output || "")
+    .split("\n")
+    .some((line) => line.trim().startsWith(serverName));
+}
+
+export function ensureMcpServer(agent, serverName, root, options = {}) {
+  const env = buildMcpEnv(root, options);
+  const listArgs = agent === "claude" ? ["mcp", "list"] : ["mcp", "list"];
+  const list = spawnSync(agent, listArgs, {
+    encoding: "utf8",
+    env
+  });
+  if (list.status === 0 && parseMcpList(`${list.stdout}\n${list.stderr}`, serverName)) {
+    return { added: false, serverName, agent };
+  }
+
+  const serverPath = options.serverPath || path.resolve(path.dirname(new URL(import.meta.url).pathname), "../mcp/index.js");
+  const baseArgs = agent === "claude"
+    ? ["mcp", "add", "-s", "local", serverName]
+    : ["mcp", "add", serverName];
+  const add = spawnSync(agent, [
+    ...baseArgs,
+    "--env", `CONTEXT_INTEL_ROOT=${root}`,
+    ...(options.storageBase ? ["--env", `CONTEXT_INTEL_STORAGE_BASE=${options.storageBase}`] : []),
+    "--",
+    "node",
+    serverPath
+  ], {
+    encoding: "utf8",
+    env
+  });
+
+  if (add.status !== 0) {
+    throw new Error(`${agent} mcp add failed: ${add.stderr || add.stdout || "unknown error"}`);
+  }
+
+  return { added: true, serverName, agent };
+}
+
+export function attachProject(root, options = {}) {
+  const configOverrides = options.configOverrides || {};
+  const projectName = options.projectName || path.basename(root);
+  const requested = options.agent || "codex";
+  const agents = requested === "all" ? ["codex", "claude"] : [requested];
+  const serverName = options.serverName || `context-intel-${projectName.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}`;
+
+  const initResult = initProject(root, projectName, configOverrides);
+  const registration = [];
+  for (const agent of agents) {
+    registration.push(ensureMcpServer(agent, serverName, root, {
+      storageBase: configOverrides.storageBase,
+      env: options.env,
+      serverPath: options.serverPath
+    }));
+  }
+  const installResult = installAutoMode(root, {
+    agent: requested === "all" ? "all" : requested,
+    serverName,
+    configOverrides
+  });
+  const indexResult = options.skipIndex ? null : indexProject(root, configOverrides);
+
+  return {
+    root,
+    serverName,
+    projectName,
+    init: {
+      configPath: initResult.paths.configPath
+    },
+    mcp: registration,
+    installed: installResult.installed,
+    indexed: indexResult ? {
+      files: indexResult.files.length,
+      chunks: indexResult.chunks.length,
+      symbols: indexResult.symbols.length,
+      indexedAt: indexResult.indexedAt
+    } : null
   };
 }
 

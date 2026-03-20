@@ -2,7 +2,7 @@
 import path from "node:path";
 import process from "node:process";
 import { loadExampleTasks, runBenchmark } from "../core/benchmark.js";
-import { autoPrepare, index, init, installAutoMode, memoryQuery, memorySave, status, watchProject } from "../core/engine.js";
+import { attachProject, autoPrepare, index, init, installAutoMode, memoryQuery, memorySave, status, watchProject } from "../core/engine.js";
 import { inspectSymbol, prepareContext } from "../core/retriever.js";
 
 function parseArgs(argv) {
@@ -33,6 +33,7 @@ function usage() {
 
 Commands:
   init [--name project]
+  attach [--agent codex|claude|all] [--server-name name]
   index
   watch
   status
@@ -56,6 +57,15 @@ async function main() {
   switch (command) {
     case "init":
       print(init(root, options.name, configOverrides));
+      break;
+    case "attach":
+      print(attachProject(root, {
+        agent: options.agent || "codex",
+        serverName: options["server-name"],
+        projectName: options.name,
+        skipIndex: options["skip-index"] === true,
+        configOverrides
+      }));
       break;
     case "index":
       index(root, configOverrides);

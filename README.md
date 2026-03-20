@@ -25,6 +25,13 @@ node ./src/mcp/index.js
 codex mcp add context-intel -- node /home/raj/Documents/Personal/context-intel/src/mcp/index.js
 ```
 
+Single-call repo setup for Codex:
+
+```bash
+cd /path/to/repo
+node /home/raj/Documents/Personal/context-intel/src/cli/index.js attach --agent codex
+```
+
 To make Codex use context-intel by default in a repo:
 
 ```bash
@@ -53,6 +60,7 @@ Automatic mode has three pieces:
 
 - `watch`: reindexes the repo when files change
 - `auto_context`: infers changed files from git and prepares context without you listing paths
+- `auto_context` automatically broadens retrieval if the first pass is weak and returns refinement metadata
 - repo-local `AGENTS.md` / `CLAUDE.md`: tells Codex or Claude to call `auto_context` first for coding tasks
 
 ## Optional Tooling Roadmap
