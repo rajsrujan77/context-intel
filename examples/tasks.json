@@ -1,0 +1,12 @@
+[
+  {
+    "name": "find-add-function",
+    "task": "Find the addition logic and related tests",
+    "objective": "ground a code change with minimal context"
+  },
+  {
+    "name": "find-subtract-flow",
+    "task": "Find the subtraction flow and all nearby tests",
+    "objective": "prefer implementation and tests"
+  }
+]

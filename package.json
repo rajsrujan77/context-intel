@@ -1,0 +1,19 @@
+{
+  "name": "context-intel",
+  "version": "0.1.0",
+  "description": "Offline-first context intelligence MCP and CLI for coding agents.",
+  "type": "module",
+  "bin": {
+    "context-intel": "./src/cli/index.js",
+    "context-intel-mcp": "./src/mcp/index.js"
+  },
+  "scripts": {
+    "test": "node --test test/context-intel.test.js",
+    "index": "node ./src/cli/index.js index",
+    "benchmark": "node ./src/cli/index.js benchmark",
+    "mcp": "node ./src/mcp/index.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
